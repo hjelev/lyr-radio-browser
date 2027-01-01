@@ -57,6 +57,21 @@ PLUGIN_RADIOBROWSER_SETTINGS_COUNTRY
 PLUGIN_RADIOBROWSER_SETTINGS_COUNTRY_DESC
 	EN	Two-letter country code (ISO 3166-1 alpha-2, e.g. US, DE, BG) used for the Local Stations menu. Leave empty to auto-detect from your server's location.
 
+PLUGIN_RADIOBROWSER_SETTINGS_QUALITY
+	EN	Stream quality
+
+PLUGIN_RADIOBROWSER_SETTINGS_QUALITY_DESC
+	EN	Which stream to list when the directory has the same station at several bitrates. Best picks the highest bitrate, Medium the one closest to 128 kbps, and Low the lowest. Stations with a single bitrate are always listed. Default: Best.
+
+PLUGIN_RADIOBROWSER_SETTINGS_QUALITY_BEST
+	EN	Best
+
+PLUGIN_RADIOBROWSER_SETTINGS_QUALITY_MEDIUM
+	EN	Medium
+
+PLUGIN_RADIOBROWSER_SETTINGS_QUALITY_LOW
+	EN	Low
+
 PLUGIN_RADIOBROWSER_SETTINGS_MAXRESULTS
 	EN	Maximum stations per list
 

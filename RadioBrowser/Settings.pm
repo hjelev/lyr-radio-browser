@@ -10,6 +10,8 @@ package Plugins::RadioBrowser::Settings;
 #   * cacheTTL        - station-result cache lifetime, in minutes.
 #   * hideBroken      - hide stations failing the last reachability check (on by
 #     default; uncheck to show all stations, including broken/unverified ones).
+#   * quality         - which bitrate to list for stations that have several
+#     (best, medium or low).
 #   * recentCount     - how many stations to remember in Recently Played.
 #   * menuLocation    - which top-level menu the plugin appears under (Radio or
 #     Apps). Takes effect on next server restart.
@@ -36,7 +38,7 @@ sub page {
 }
 
 sub prefs {
-	return ( $prefs, qw(countryOverride maxResults topResults maxTags cacheTTL hideBroken recentCount menuLocation) );
+	return ( $prefs, qw(countryOverride maxResults topResults maxTags cacheTTL hideBroken quality recentCount menuLocation) );
 }
 
 1;

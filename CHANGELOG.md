@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.4.1] - 2027-01-01
+
+- Added a **Stream quality** setting: Best (default), Medium or Low. When the directory lists the same station at several bitrates, station lists now show only the one that matches the setting.
+
 ## [v0.4.0] - 2027-01-01
 
 - Fixed **Recently Played** always being empty since v0.3.6. Stations saved by those versions are repaired the first time the list is opened.

@@ -99,6 +99,7 @@ Open the Radio Browser settings page in the web UI.
 | Setting                        | Default | Notes                                                    |
 |--------------------------------|---------|----------------------------------------------------------|
 | Country override               | empty   | Two-letter code (US, DE, BG). Empty detects it.          |
+| Stream quality                 | Best    | Best, Medium (near 128 kbps) or Low, if a station has several bitrates. |
 | Maximum stations per list      | 5000    | Applies to Search, Tags and By Country.                  |
 | Maximum stations in Top charts | 100     | Large values can load slowly or fail.                    |
 | Maximum tags in list           | 1000    | Tags shown without searching.                            |

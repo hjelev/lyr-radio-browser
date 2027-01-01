@@ -46,6 +46,9 @@ use constant DEFAULT_TOP_RESULTS   => 100;    # global Most Voted/Most Played ch
 use constant DEFAULT_MAX_TAGS      => 1000;   # popular tags shown in browse list
 use constant DEFAULT_CACHE_TTL_MIN => 60;     # cache station result lists for 1 hour
 use constant DEFAULT_RECENT_COUNT  => 100;    # stations remembered in Recently Played
+use constant DEFAULT_QUALITY       => 'best'; # which bitrate of a station to list
+use constant MEDIUM_BITRATE        => 128;    # kbps that 'medium' quality aims for
+use constant LOSSLESS_BITRATE      => 1000;   # kbps assumed for FLAC without a listed bitrate
 use constant META_TTL              => 2592000;# 30d: uuid->metadata cache for play-time lookup
 
 # Large station lists (tag/search/country) are fetched in chunks rather than one
@@ -115,6 +118,7 @@ sub initPlugin {
 		maxTags         => DEFAULT_MAX_TAGS,
 		cacheTTL        => DEFAULT_CACHE_TTL_MIN,
 		hideBroken      => 1,
+		quality         => DEFAULT_QUALITY,
 		recentCount     => DEFAULT_RECENT_COUNT,
 		menuLocation    => 'radios',
 		recent          => [],
@@ -997,6 +1001,99 @@ sub _stationsToOpml {
 }
 
 # ----------------------------------------------------------------------------
+# Stream quality
+#
+# The directory has no notion of one station with several bitrates: each bitrate
+# is a separate entry. _pickQuality groups those entries and keeps the one that
+# matches the quality setting, at the position of the group's first entry.
+#
+# Entries belong together when country, homepage host and name (ignoring bitrate
+# and codec labels) all match. This is deliberately strict, since a wrong match
+# would hide a different station. Entries with an unknown bitrate or a failed
+# check are never grouped, so they can't replace a stream known to be good.
+#
+# Applied when rendering, not before caching, so a settings change takes effect
+# at once. Recently Played skips it: it lists exactly what was played.
+# ----------------------------------------------------------------------------
+
+sub _pickQuality {
+	my $stations = shift || [];
+
+	my %groups;
+	my @keys;
+	for my $s (@$stations) {
+		my $key = _variantKey($s);
+		push @keys, $key;
+		push @{ $groups{$key} }, $s if defined $key;
+	}
+
+	my $quality = _quality();
+	my ( @out, %done );
+	for my $i ( 0 .. $#keys ) {
+		my $key   = $keys[$i];
+		my $group = defined $key ? $groups{$key} : [];
+
+		# Entries sharing a single bitrate are not quality variants: keep them all.
+		my %rates = map { _bitrateOf($_) => 1 } @$group;
+		if ( keys %rates < 2 ) {
+			push @out, $stations->[$i];
+			next;
+		}
+
+		push @out, _bestVariant( $group, $quality ) unless $done{$key}++;
+	}
+
+	return \@out;
+}
+
+# Choose from a group by bitrate; on a tie the station with more votes wins.
+sub _bestVariant {
+	my ( $group, $quality ) = @_;
+
+	my ($best) = sort {
+		my ( $x, $y ) = ( _bitrateOf($a), _bitrateOf($b) );
+
+		( $quality eq 'low'    ? $x <=> $y
+		: $quality eq 'medium' ? ( abs( $x - MEDIUM_BITRATE ) <=> abs( $y - MEDIUM_BITRATE ) || $y <=> $x )
+		:                        $y <=> $x )
+			|| ( $b->{votes} || 0 ) <=> ( $a->{votes} || 0 )
+	} @$group;
+
+	return $best;
+}
+
+# Key shared by all bitrates of a station, or undef if it can't be grouped.
+sub _variantKey {
+	my $s = shift;
+
+	return undef unless $s->{stationuuid} && $s->{name} && ( $s->{url_resolved} || $s->{url} );
+	return undef if defined $s->{lastcheckok} && $s->{lastcheckok} == 0;
+	return undef unless $s->{countrycode} && _bitrateOf($s);
+
+	my ($host) = ( $s->{homepage} || '' ) =~ m{^\s*https?://(?:www\.)?([^/:?\#\s]+)}i;
+	return undef unless $host;
+
+	my $name = lc $s->{name};
+	$name =~ s/\b\d{2,4}\s*k(?:b(?:ps|s|it(?:\/s)?)?)?\b/ /g;                # 128k, 128 kbps, 64 kbit/s
+	$name =~ s/(?<!\w)(?:mp3|(?:he-?)?aac(?:\+|p|plus)?|ogg|opus|flac)(?!\w)/ /g;    # codec labels
+	$name =~ s/[\s\-_|.,:;\/()\[\]]+/ /g;
+	$name =~ s/^ | $//g;
+	return undef unless length $name;
+
+	return join( "\t", uc $s->{countrycode}, lc $host, $name );
+}
+
+# Bitrate in kbps: as listed, else as stated in the station name, else 0.
+sub _bitrateOf {
+	my $s = shift;
+
+	return $s->{bitrate} if $s->{bitrate};
+	return $1 + 0 if ( $s->{name} || '' ) =~ /\b(\d{2,4})\s*k(?:b(?:ps|s|it(?:\/s)?)?)?\b/i;
+	return LOSSLESS_BITRATE if uc( $s->{codec} || '' ) eq 'FLAC';
+	return 0;
+}
+
+# ----------------------------------------------------------------------------
 # Wrap a station list in a feed result that asks grid-capable UIs (Material
 # skin, controller apps) to render the stations as large artwork tiles instead
 # of a one-line text list. menuStyle 'album' + windowStyle 'icon_list' is the
@@ -1010,7 +1107,7 @@ sub _stationsFeed {
 	# takes: a slow render here stalls the whole server and is otherwise
 	# invisible in the logs (it looks like a client-side timeout).
 	my $t0    = Time::HiRes::time();
-	my $items = _stationsToOpml( $client, $stations );
+	my $items = _stationsToOpml( $client, _pickQuality($stations) );
 	$log->info( sprintf( 'Built feed of %d stations in %.2fs',
 		scalar @{ $stations || [] }, Time::HiRes::time() - $t0 ) );
 
@@ -1284,6 +1381,12 @@ sub _maxTags {
 sub _hideBroken {
 	my $v = $prefs->get('hideBroken');
 	return defined $v ? $v : 1;
+}
+
+# Preferred stream quality: 'best' (default), 'medium' or 'low'.
+sub _quality {
+	my $v = $prefs->get('quality');
+	return ( defined $v && $v =~ /^(?:medium|low)$/ ) ? $v : DEFAULT_QUALITY;
 }
 
 # Query fragment appended to an existing '?...'-style query string to ask the API

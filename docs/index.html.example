@@ -320,6 +320,7 @@
         the Lyrion web interface.</p>
       <dl>
         <div><dt>Country override</dt><dd>A two-letter code such as US, DE or BG, used for Local Stations.<span class="default">Default: empty, detect automatically</span></dd></div>
+        <div><dt>Stream quality</dt><dd>Best, Medium or Low. Picks which stream to list when a station has several bitrates. Medium is the one closest to 128 kbps.<span class="default">Default: Best</span></dd></div>
         <div><dt>Maximum stations per list</dt><dd>The limit for Search, Tags and By Country. Higher values use more memory.<span class="default">Default: 5000</span></dd></div>
         <div><dt>Maximum stations in Top charts</dt><dd>The length of Most Voted and Most Played. Large values can load slowly or fail.<span class="default">Default: 100</span></dd></div>
         <div><dt>Maximum tags in list</dt><dd>How many tags you can browse without searching.<span class="default">Default: 1000</span></dd></div>
@@ -399,6 +400,10 @@
   <section id="changelog">
     <h2>Changelog</h2>
     <div class="log">
+      <h3>0.4.1 <time datetime="2027-01-01">1 January 2027</time></h3>
+      <ul>
+        <li>Added the Stream quality setting: Best, Medium or Low for stations with several bitrates.</li>
+      </ul>
       <h3>0.4.0 <time datetime="2027-01-01">1 January 2027</time></h3>
       <ul>
         <li>Recently Played works again, and restores stations saved by earlier versions.</li>
