@@ -111,6 +111,16 @@ jobs:
           echo "----- repo.xml plugin entry -----"
           grep -E "<plugin|<url>|<sha>" repo.xml
 
+      # Publish the zip before the manifest that points to it, so a failed release
+      # never leaves repo.xml with a broken download link.
+      - name: Create / update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ${{ steps.ver.outputs.tag }}
+          files: ${{ steps.build.outputs.zip }}
+          generate_release_notes: true
+
       - name: Commit updated manifest to master
         run: |
           git config user.name  "github-actions[bot]"
@@ -122,11 +132,3 @@ jobs:
             git commit -m "Release ${{ steps.ver.outputs.tag }}: update repo.xml (url + sha1)"
             git push origin HEAD:master
           fi
-
-      - name: Create / update GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.ver.outputs.tag }}
-          name: ${{ steps.ver.outputs.tag }}
-          files: ${{ steps.build.outputs.zip }}
-          generate_release_notes: true

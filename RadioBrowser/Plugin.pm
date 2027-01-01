@@ -9,7 +9,7 @@ package Plugins::RadioBrowser::Plugin;
 #
 # API etiquette enforced (see Radio Browser docs):
 #   * No hardcoded mirror - a server is chosen at init via DNS round-robin on
-#     all.api.radio-browser.info (with a graceful fallback).
+#     all.api.radio-browser.info, with failover to another one on errors.
 #   * Every request carries a descriptive User-Agent header.
 #   * Stations are identified only by their stationuuid.
 #   * Playback is routed through the /json/url/<uuid> click-tracking endpoint so
@@ -55,6 +55,8 @@ use constant STATION_PAGE_SIZE         => 500;  # stations requested per chunk
 use constant STATION_FETCH_BUDGET_SECS => 30;   # wall-clock ceiling across all chunks of one fetch
 use constant STATION_PAGE_PARALLEL     => 4;    # concurrent page requests (bounded: community API)
 use constant STATION_RETRY_LIMIT       => 100;  # smaller retry when the very first chunk fails
+use constant UUID_BATCH_SIZE           => 100;  # stations per /json/stations/byuuid?uuids= lookup
+use constant URL_MAP_LIMIT             => 50000;# reset the in-memory url->uuid map beyond this size
 
 # IP-geolocation providers, tried in order until one yields a 2-letter country
 # code. LMS has no built-in country pref, so we infer it from the server's
@@ -62,9 +64,10 @@ use constant STATION_RETRY_LIMIT       => 100;  # smaller retry when the very fi
 # optional - when absent we derive a display name from the code via
 # _countryName). The LMS community service is purpose-built for plugins (no rate
 # limit) so it is tried first; the rate-limited third-party APIs remain as
-# fallbacks should it ever be unavailable.
+# fallbacks should it ever be unavailable. 'lms' marks the community service:
+# only it gets Lyrion's API headers, which can include a persistent server id.
 use constant GEO_PROVIDERS => (
-	{ url => 'https://api.lms-community.org/geoip/', code => 'country' },
+	{ url => 'https://api.lms-community.org/geoip/', code => 'country', lms => 1 },
 	{ url => 'https://ipapi.co/json/', code => 'country_code', name => 'country_name' },
 	{ url => 'https://ipwho.is/',      code => 'country_code', name => 'country'      },
 );
@@ -81,8 +84,20 @@ my $prefs = preferences('plugin.radiobrowser');
 
 my $cache;
 
-# Base URL for this server session, chosen once at init.
+# Current API base URL. Chosen at init, moved to another mirror by _nextBaseUrl
+# when a request fails.
 my $BASE_URL = FALLBACK_URL;
+
+# Base URLs of all mirrors found via DNS, in the (random) order we try them.
+my @MIRRORS;
+
+# Stream url -> station uuid for every station listed since startup. In memory
+# because it is filled for whole lists at once (see _stationsToOpml); entries are
+# persisted to the cache only when a station is played.
+my %URL_UUID;
+
+# True while a background countries fetch is running.
+my $countriesPending = 0;
 
 # ----------------------------------------------------------------------------
 # Plugin lifecycle
@@ -156,9 +171,9 @@ sub getDisplayName { 'PLUGIN_RADIOBROWSER' }
 # ----------------------------------------------------------------------------
 # DNS load balancing (CLAUDE.md sec 3.1) with graceful fallback.
 #
-# Asynchronously resolve A records for all.api.radio-browser.info, pick one at
-# random, then reverse-resolve it to a real mirror hostname (e.g.
-# de1.api.radio-browser.info) and pin $BASE_URL to it for the session.
+# Asynchronously resolve A records for all.api.radio-browser.info, reverse-resolve
+# each to a real mirror hostname (e.g. de1.api.radio-browser.info), shuffle them
+# and point $BASE_URL at the first. The others are kept for failover (_apiGet).
 #
 # This MUST stay non-blocking: LMS runs a single-threaded event loop, so a
 # synchronous DNS lookup at init could stall the whole server (and playback) for
@@ -185,21 +200,29 @@ sub _resolveBaseUrlAsync {
 				return;
 			}
 
-			# Random selection spreads load across mirrors per the API guidelines.
-			my $ip = $ips[ int( rand( scalar @ips ) ) ];
+			my $pending = scalar @ips;
+			my %seen;
 
-			# Reverse-resolve so the HTTPS Host header / TLS SNI is a real mirror name.
-			AnyEvent::DNS::reverse_lookup( $ip, sub {
-				my ( $host ) = @_;
-				unless ( $host ) {
-					$log->warn( "DNS round-robin: no PTR for $ip; keeping $BASE_URL" );
-					return;
-				}
+			for my $ip ( @ips ) {
+				# Reverse-resolve so the HTTPS Host header / TLS SNI is a real mirror name.
+				AnyEvent::DNS::reverse_lookup( $ip, sub {
+					my ( $host ) = @_;
+					$host = lc( defined $host ? $host : '' );
+					$host =~ s/\.$//;
 
-				$host =~ s/\.$//;
-				$BASE_URL = "https://$host";
-				$log->info("Radio Browser using base URL: $BASE_URL");
-			} );
+					# Only accept real mirror names: a generic hosting PTR would
+					# fail TLS validation on every request.
+					if ( $host =~ /^[a-z0-9-]+\.api\.radio-browser\.info$/ ) {
+						$seen{$host} = 1;
+					}
+					else {
+						$log->warn( "DNS round-robin: ignoring $ip, PTR is not a mirror name: '$host'" );
+					}
+
+					return if --$pending;
+					_setMirrors( keys %seen );
+				} );
+			}
 		} );
 
 		1;
@@ -210,15 +233,52 @@ sub _resolveBaseUrlAsync {
 	}
 }
 
+# Store the usable mirrors in random order, which spreads load across them per
+# the API guidelines, and switch to the first one.
+sub _setMirrors {
+	my @hosts = @_;
+
+	unless ( @hosts ) {
+		$log->warn("DNS round-robin: no usable mirrors; keeping $BASE_URL");
+		return;
+	}
+
+	@MIRRORS = ();
+	splice( @MIRRORS, int( rand( @MIRRORS + 1 ) ), 0, "https://$_" ) for @hosts;
+
+	$BASE_URL = $MIRRORS[0];
+	$log->info("Radio Browser using base URL: $BASE_URL");
+}
+
+# Return the base URL to retry on after $failed failed, or undef when there is
+# no alternative. Moves $BASE_URL on, unless a concurrent request already did.
+sub _nextBaseUrl {
+	my $failed = shift;
+
+	if ( $BASE_URL eq $failed ) {
+		@MIRRORS = ( ( grep { $_ ne $failed } @MIRRORS ), ( grep { $_ eq $failed } @MIRRORS ) );
+
+		my ($next) = grep { $_ ne $failed } @MIRRORS, FALLBACK_URL;
+		return undef unless $next;
+
+		$BASE_URL = $next;
+		$log->warn("Radio Browser: $failed failed, switching to $BASE_URL");
+	}
+
+	return $BASE_URL;
+}
+
 # ----------------------------------------------------------------------------
 # Central async fetch helper. Performs a non-blocking GET against the chosen
 # mirror, decodes JSON safely, and routes results to $cb / errors to $ecb.
+# A connection failure or server error is retried once on another mirror.
 # ----------------------------------------------------------------------------
 
 sub _apiGet {
-	my ( $path, $cb, $ecb ) = @_;
+	my ( $path, $cb, $ecb, $isRetry ) = @_;
 
-	my $url = $BASE_URL . $path;
+	my $base = $BASE_URL;
+	my $url  = $base . $path;
 	$log->debug("GET $url");
 
 	Slim::Networking::SimpleAsyncHTTP->new(
@@ -234,8 +294,15 @@ sub _apiGet {
 			$cb->($data);
 		},
 		sub {
-			my ( $http, $error ) = @_;
+			my ( $http, $error, $response ) = @_;
 			$log->error("HTTP request failed for $url: " . ( $error || 'unknown' ));
+
+			# A 4xx is about the request, not the mirror: don't fail over.
+			my $code = ( $response && $response->code ) || 0;
+			if ( !$isRetry && !( $code >= 400 && $code < 500 ) && _nextBaseUrl($base) ) {
+				return _apiGet( $path, $cb, $ecb, 1 );
+			}
+
 			$ecb->( $error || 'http error' );
 		},
 		{
@@ -261,7 +328,12 @@ sub handleFeed {
 	# Resolve the listener's country (manual override or auto-detected). If it
 	# isn't known yet, trigger detection so a later menu open can show it.
 	my ( $code, $name ) = _activeCountry();
-	_maybeDetectCountry() unless $code;
+	if ($code) {
+		_maybeFetchCountryNames($code);
+	}
+	else {
+		_maybeDetectCountry();
+	}
 
 	# Top Stations: the global lists, plus country-specific ones when known.
 	my @top = (
@@ -384,8 +456,9 @@ sub listTags {
 		url  => \&searchTags,
 	};
 
-	# Cache key encodes the limit so a settings change yields a fresh fetch.
-	my $cache_key = 'radiobrowser_tags:' . _maxTags();
+	# Cache key encodes the limit and hideBroken (which changes the station
+	# counts) so a settings change yields a fresh fetch.
+	my $cache_key = 'radiobrowser_tags:' . _maxTags() . _brokenSuffix();
 	my $cached    = $cache->get($cache_key);
 	if ( $cached ) {
 		my $items = _tagItems( $client, $cached );
@@ -458,18 +531,50 @@ sub stationsByTag {
 sub listCountries {
 	my ( $client, $cb, $args ) = @_;
 
-	my $cached = $cache->get('radiobrowser_countries');
+	my $cached = $cache->get( _countriesKey() );
 	return $cb->( { items => _countryItems( $client, $cached ) } ) if $cached;
+
+	_fetchCountries(
+		sub { $cb->( { items => _countryItems( $client, shift ) } ) },
+		sub { $cb->( _errorItems() ) },
+	);
+}
+
+# Station counts depend on hideBroken, so each setting has its own cached list.
+sub _countriesKey { 'radiobrowser_countries' . _brokenSuffix() }
+
+# Fetch and cache the countries list, plus a longer-lived code -> name map so
+# menu titles keep the full country name after the list itself has expired.
+sub _fetchCountries {
+	my ( $cb, $ecb ) = @_;
+
+	my $key = _countriesKey();
 
 	_apiGet(
 		'/json/countries?order=name' . _brokenSuffix(),
 		sub {
 			my $countries = shift;
-			$cache->set( 'radiobrowser_countries', $countries, LIST_TTL );
-			$cb->( { items => _countryItems( $client, $countries ) } );
+			return $ecb->('unexpected response') unless ref $countries eq 'ARRAY';
+
+			$cache->set( $key, $countries, LIST_TTL );
+
+			my %names = map { uc( $_->{iso_3166_1} ) => $_->{name} }
+				grep { $_->{iso_3166_1} && $_->{name} } @$countries;
+			$cache->set( 'radiobrowser_country_names', \%names, META_TTL ) if %names;
+
+			$cb->($countries);
 		},
-		sub { $cb->( _errorItems() ) },
+		$ecb,
 	);
+}
+
+# Load the country names in the background when $code has no known name yet.
+sub _maybeFetchCountryNames {
+	my $code = shift;
+	return if $countriesPending || _countryName($code) ne $code;
+
+	$countriesPending = 1;
+	_fetchCountries( sub { $countriesPending = 0 }, sub { $countriesPending = 0 } );
 }
 
 sub _countryItems {
@@ -514,7 +619,7 @@ sub stationsByCountry {
 sub _countryStationCount {
 	my $code = shift or return undef;
 
-	my $countries = $cache->get('radiobrowser_countries');
+	my $countries = $cache->get( _countriesKey() );
 	return undef unless ref $countries eq 'ARRAY';
 
 	for my $c ( @{ $countries } ) {
@@ -595,8 +700,9 @@ sub _stationsRequestPaged {
 }
 
 # Parallel path: $count is advisory (the tag/country lists are cached for a
-# day and hidebroken skews the numbers), so short or empty pages just mean the
-# data ended early - that still counts as a complete fetch.
+# day), so it only decides how many pages to request up front. Short or empty
+# pages mean the data ended early; a full last page means there may be more, and
+# _finishParallel carries on sequentially from there.
 sub _fetchStationPagesParallel {
 	my ( $client, $cb, $basePath, $querySuffix, $cap, $key, $count ) = @_;
 
@@ -614,7 +720,7 @@ sub _fetchStationPagesParallel {
 		basePath    => $basePath,
 		querySuffix => $querySuffix,
 		key         => $key,
-		total       => $total,
+		cap         => $cap,
 		numPages    => $numPages,
 		nextPage    => 0,
 		pending     => 0,
@@ -632,7 +738,7 @@ sub _stationPageRequest {
 	my ( $st, $i ) = @_;
 
 	my $offset = $i * STATION_PAGE_SIZE;
-	my $limit  = $st->{total} - $offset;
+	my $limit  = $st->{cap} - $offset;
 	$limit = STATION_PAGE_SIZE if $limit > STATION_PAGE_SIZE;
 
 	my $path = $st->{basePath} . '?' . $st->{querySuffix} . '&limit=' . $limit . '&offset=' . $offset;
@@ -722,6 +828,12 @@ sub _finishParallel {
 		$log->warn( 'Returning partial result of ' . scalar(@stations) . ' stations for ' . $st->{basePath}
 			. ( $truncated ? ' (truncated at first failed page)' : '' ) );
 		return $st->{cb}->( _stationsFeed( $st->{client}, \@stations, 1 ) );
+	}
+
+	my $fetched = $st->{numPages} * STATION_PAGE_SIZE;
+	if ( $fetched < $st->{cap} && @{ $st->{pages}[-1] || [] } >= STATION_PAGE_SIZE ) {
+		return _fetchStationPage( $st->{client}, $st->{cb}, $st->{basePath}, $st->{querySuffix},
+			$st->{cap}, $st->{key}, \@stations, $fetched, $st->{startedAt}, 0 );
 	}
 
 	$cache->set( $st->{key}, \@stations, _cacheTTLSecs() );
@@ -815,9 +927,10 @@ sub _fetchStationPage {
 # of the full URL string, fragment included, so the appended '#rb-<uuid>'
 # corrupted host/port parsing and every stream failed to open ("Couldn't
 # create socket binding to  -"). Instead, the stream url is used unmodified
-# and the uuid is recovered via an rb_url:<url> -> uuid cache entry (set
-# below, read in _onPlaylistCmd) keyed on the literal played URL. If two
-# stations share the exact same stream url the later one wins that cache
+# and the uuid is recovered via the in-memory %URL_UUID map (filled below, read
+# in _onPlaylistCmd) keyed on the literal played URL. It must not be a cache
+# write: one per station stalls the event loop on slow storage. If two
+# stations share the exact same stream url the later one wins that map
 # entry - an acceptable edge case next to a plugin that couldn't play any
 # station at all.
 #
@@ -834,6 +947,8 @@ sub _stationsToOpml {
 
 	my @items;
 
+	%URL_UUID = () if keys %URL_UUID > URL_MAP_LIMIT;
+
 	for my $s ( @{ $stations || [] } ) {
 		next unless $s->{stationuuid} && $s->{name};
 		next if _hideBroken() && defined $s->{lastcheckok} && $s->{lastcheckok} == 0;    # skip broken
@@ -848,7 +963,8 @@ sub _stationsToOpml {
 		my $line2 = join( " \x{00B7} ", @meta );    # space-middot-space separator
 
 		$stream_url =~ s/#.*$//;    # drop any pre-existing fragment; LMS chokes on one (see above)
-		$cache->set( 'rb_url:' . $stream_url, $s->{stationuuid}, META_TTL );
+		$stream_url = _asciiUrl($stream_url);
+		$URL_UUID{$stream_url} = $s->{stationuuid};
 
 		push @items, {
 			name      => $s->{name},
@@ -857,12 +973,12 @@ sub _stationsToOpml {
 			type      => 'audio',
 			# Direct, unmodified stream URL. Plays are captured separately via a
 			# playlist-command observer that looks the played URL up in the
-			# rb_url: cache set just above (see _onPlaylistCmd).
+			# %URL_UUID map set just above (see _onPlaylistCmd).
 			url       => $stream_url,
 			# Fall back to the plugin's bundled icon so grid tiles aren't blank
 			# (and drop malformed favicon values that would render broken).
 			image     => ( $s->{favicon} && $s->{favicon} =~ m{^https?://} )
-			             ? $s->{favicon}
+			             ? _asciiUrl( $s->{favicon} )
 			             : 'plugins/RadioBrowser/html/images/icon.png',
 			# kbps, NOT bps: setRemoteMetadata() multiplies by 1000 itself.
 			# Must be non-zero: with no track bitrate, LMS's elapsed-time
@@ -871,8 +987,9 @@ sub _stationsToOpml {
 			# which renders as a huge epoch-sized elapsed time (~495k hours)
 			# on live radio in sync/rebuffer states.
 			bitrate   => $s->{bitrate} || 128,
+			# No 'playall' here: with it, touch-to-play clients queue the whole
+			# list when a single station is tapped.
 			on_select => 'play',    # explicit play-on-select hint
-			playall   => 1,
 		};
 	}
 
@@ -923,14 +1040,13 @@ sub _stationsFeed {
 #
 # A locally stored, server-wide history of the last _recentCount() stations the
 # user actually played. Plays are captured passively by _onPlaylistCmd, which
-# observes playlist commands and looks the played URL up in the rb_url:
-# cache (populated by _stationsToOpml) to recover the station uuid. The list
+# observes playlist commands and looks the played URL up in the %URL_UUID map
+# (populated by _stationsToOpml) to recover the station uuid. The list
 # lives in the 'recent' pref so it survives server restarts.
 # ----------------------------------------------------------------------------
 
 # Observer for playlist play/load/add/insert commands. Pulls the played URL from
-# the request, recovers the station uuid via the rb_url:<url> cache entry set
-# in _stationsToOpml, records a Recently Played entry, and pings Radio
+# the request, recovers the station uuid via _uuidForUrl, records a Recently Played entry, and pings Radio
 # Browser's click-count endpoint (the stream URL no longer routes through
 # /m3u/url/<uuid>, so that side effect has to be triggered explicitly).
 # Passive: it never changes playback, and never dies (a failure here must not
@@ -942,21 +1058,87 @@ sub _onPlaylistCmd {
 	eval {
 		# For playlist play/load/add/insert the played URL is the '_item' param.
 		my $url = $request->getParam('_item');
-		if ( defined $url && ( my $uuid = $cache->get( 'rb_url:' . $url ) ) ) {
-			recordRecent($uuid);
+		if ( defined $url && !ref $url && ( my $uuid = _uuidForUrl($url) ) ) {
+			recordRecent( $uuid, $url );
 			_apiGet( '/json/url/' . _uri($uuid), sub {}, sub {} );    # fire-and-forget click count
 		}
 	};
 	$log->debug("Radio Browser: recent-capture error: $@") if $@;
 }
 
-# Top-level menu handler: render the stored history newest-first, with a Clear
-# action on top. Stored entries are already station-shaped, so they flow back
-# through the same rendering/playback path as every other station list.
+# Map a played stream url to its station uuid: from this session's listings, or
+# from the cache for stations played before a restart (e.g. via a favorite).
+# Only played stations are written to the cache.
+sub _uuidForUrl {
+	my $url = shift;
+
+	my $key = 'rb_url:' . _asciiUrl($url);
+
+	if ( my $uuid = $URL_UUID{$url} ) {
+		$cache->set( $key, $uuid, META_TTL );
+		return $uuid;
+	}
+
+	return $cache->get($key);
+}
+
+# Top-level menu handler. Entries saved by v0.3.6 - v0.3.10 have no stream url
+# and can't be played, so look those up before rendering.
 sub recentStations {
 	my ( $client, $cb, $args ) = @_;
 
-	my $list = $prefs->get('recent') || [];
+	_repairRecent( sub { _renderRecent( $client, $cb ) } );
+}
+
+# Fetch the stations behind url-less history entries in batches, then call $done.
+# Every successful batch gives its entries a url or drops them (the station is
+# gone from the directory), so this ends. On failure they are left for next time.
+sub _repairRecent {
+	my $done = shift;
+
+	my @uuids = map { $_->{stationuuid} }
+		grep { $_->{stationuuid} && !$_->{url_resolved} && !$_->{url} }
+		@{ $prefs->get('recent') || [] };
+	return $done->() unless @uuids;
+
+	splice( @uuids, UUID_BATCH_SIZE ) if @uuids > UUID_BATCH_SIZE;
+
+	_apiGet(
+		'/json/stations/byuuid?uuids=' . join( ',', map { _uri($_) } @uuids ),
+		sub {
+			my $data = shift;
+			return $done->() unless ref $data eq 'ARRAY';
+
+			my %asked = map { $_ => 1 } @uuids;
+			my %found = map { $_->{stationuuid} => _recentHash($_) }
+				grep { $_->{stationuuid} && ( $_->{url_resolved} || $_->{url} ) } @$data;
+
+			# Re-read the pref: a play may have been recorded meanwhile.
+			my @list;
+			for my $e ( @{ $prefs->get('recent') || [] } ) {
+				my $uuid = $e->{stationuuid} || '';
+				if ( $e->{url_resolved} || $e->{url} || !$asked{$uuid} ) {
+					push @list, $e;
+				}
+				elsif ( $found{$uuid} ) {
+					push @list, $found{$uuid};
+				}
+			}
+			$prefs->set( 'recent', \@list );
+
+			_repairRecent($done);
+		},
+		$done,
+	);
+}
+
+# Render the stored history newest-first, with a Clear action on top. Stored
+# entries are already station-shaped, so they flow back through the same
+# rendering/playback path as every other station list.
+sub _renderRecent {
+	my ( $client, $cb ) = @_;
+
+	my $list = [ @{ $prefs->get('recent') || [] } ];
 	@$list = @$list[ 0 .. _recentCount() - 1 ] if @$list > _recentCount();    # truncate on read
 
 	my $items = _stationsToOpml( $client, $list );
@@ -989,11 +1171,17 @@ sub recentStations {
 # pre-cached for every station at browse time, but 5000 synchronous cache
 # writes per menu render stalled the whole event loop on slow storage.)
 sub recordRecent {
-	my $uuid = shift or return;
+	my ( $uuid, $url ) = @_;
+	return unless $uuid;
 
-	if ( my $meta = $cache->get( 'rb_meta:' . $uuid ) ) {
+	# Entries cached by v0.3.6 - v0.3.10 lack the stream url; look those up again.
+	my $meta = $cache->get( 'rb_meta:' . $uuid );
+	if ( $meta && ( $meta->{url_resolved} || $meta->{url} ) ) {
 		return _pushRecent($meta);
 	}
+
+	# Used when the lookup fails: still playable, just without a proper name.
+	my $minimal = { stationuuid => $uuid, name => $uuid, url => $url };
 
 	_apiGet(
 		'/json/stations/byuuid/' . _uri($uuid),
@@ -1001,17 +1189,13 @@ sub recordRecent {
 			my $data = shift;
 			my $s = ( ref $data eq 'ARRAY' ) ? $data->[0] : undef;
 
-			my $meta = ( $s && $s->{stationuuid} )
-				? _recentHash($s)
-				: { stationuuid => $uuid, name => $uuid };
+			return _pushRecent($minimal) unless $s && $s->{stationuuid};
 
+			my $meta = _recentHash($s);
 			$cache->set( 'rb_meta:' . $uuid, $meta, META_TTL );
 			_pushRecent($meta);
 		},
-		sub {
-			# Record the play anyway; the uuid-only entry is better than losing it.
-			_pushRecent( { stationuuid => $uuid, name => $uuid } );
-		},
+		sub { _pushRecent($minimal) },
 	);
 }
 
@@ -1038,6 +1222,8 @@ sub _recentHash {
 	return {
 		stationuuid => $s->{stationuuid},
 		name        => $s->{name},
+		url          => $s->{url},
+		url_resolved => $s->{url_resolved},
 		bitrate     => $s->{bitrate},
 		codec       => $s->{codec},
 		countrycode => $s->{countrycode},
@@ -1055,6 +1241,15 @@ sub _recentCount {
 # ----------------------------------------------------------------------------
 # Helpers
 # ----------------------------------------------------------------------------
+
+# Percent-encode the non-ASCII characters of a URL, leaving the rest untouched.
+# LMS before 9.2 dies with "Wide character in subroutine entry" when it caches a
+# station icon URL containing them, which breaks the whole list (issue #17).
+sub _asciiUrl {
+	my $url = shift;
+	$url =~ s/([^\x00-\x7F])/uri_escape_utf8($1)/ge;
+	return $url;
+}
 
 # Percent-encode a path/query component for the API URL.
 sub _uri {
@@ -1126,22 +1321,23 @@ sub _activeCountry {
 
 	my $geo = $cache->get('radiobrowser_geo');
 	if ( $geo && $geo->{code} ) {
-		return ( $geo->{code}, $geo->{name} || _countryName( $geo->{code} ) );
+		# Older versions cached the bare code as the name; look that up again.
+		my $name = $geo->{name};
+		$name = _countryName( $geo->{code} ) if !$name || $name eq $geo->{code};
+		return ( $geo->{code}, $name );
 	}
 
 	return ();
 }
 
-# Map an ISO 3166-1 alpha-2 code to a display name using the cached countries
-# list (populated by listCountries); fall back to the bare code.
+# Map an ISO 3166-1 alpha-2 code to a display name using the cached names
+# (populated by _fetchCountries); fall back to the bare code.
 sub _countryName {
 	my $code = uc( shift || '' );
 	return $code unless $code;
 
-	my $countries = $cache->get('radiobrowser_countries');
-	for my $c ( @{ $countries || [] } ) {
-		return $c->{name} if $c->{name} && uc( $c->{iso_3166_1} || '' ) eq $code;
-	}
+	my $names = $cache->get('radiobrowser_country_names') || {};
+	return $names->{$code} if $names->{$code};
 	return $code;
 }
 
@@ -1167,7 +1363,10 @@ sub _tryGeoProvider {
 		return;
 	}
 
-	my %apiHeaders = Slim::Utils::Misc->can('apiHeaders') ? Slim::Utils::Misc::apiHeaders(__PACKAGE__) : ('X-LMS-Plugin-ID' => __PACKAGE__);
+	my %apiHeaders;
+	if ( $p->{lms} ) {
+		%apiHeaders = Slim::Utils::Misc->can('apiHeaders') ? Slim::Utils::Misc::apiHeaders(__PACKAGE__) : ('X-LMS-Plugin-ID' => __PACKAGE__);
+	}
 
 	Slim::Networking::SimpleAsyncHTTP->new(
 		sub {
@@ -1177,9 +1376,12 @@ sub _tryGeoProvider {
 			my $code = $data && $data->{ $p->{code} };
 			if ( $code && $code =~ /^[A-Za-z]{2}$/ ) {
 				$code = uc $code;
-				my $name = ( $p->{name} && $data->{ $p->{name} } ) || _countryName($code);
+				# Cache a name only if the provider sent one; otherwise it is
+				# looked up by code whenever it's needed.
+				my $name = $p->{name} && $data->{ $p->{name} };
 				$cache->set( 'radiobrowser_geo', { code => $code, name => $name }, GEO_TTL );
-				$log->info("country auto-detected: $code ($name) via $p->{url}");
+				$log->info("country auto-detected: $code via $p->{url}");
+				_maybeFetchCountryNames($code) unless $name;
 				return;
 			}
 

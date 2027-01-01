@@ -399,6 +399,13 @@
   <section id="changelog">
     <h2>Changelog</h2>
     <div class="log">
+      <h3>0.4.0 <time datetime="2027-01-01">1 January 2027</time></h3>
+      <ul>
+        <li>Recently Played works again, and restores stations saved by earlier versions.</li>
+        <li>Fixed lists failing to load because of certain station icons.</li>
+        <li>Tapping a station on a touch device plays only that station.</li>
+        <li>If a Radio Browser server fails, the plugin switches to another one.</li>
+      </ul>
       <h3>0.3.9 and 0.3.10 <time datetime="2026-10-17">July to October 2026</time></h3>
       <ul>
         <li>New icons.</li>
@@ -458,7 +465,7 @@
   var form = tuner.querySelector('form');
   var bands = Array.prototype.slice.call(tuner.querySelectorAll('[data-tag]'));
   var audio = new Audio();
-  var stations = [], current = 0, playing = false, request = 0, attempt = 0, retune, last = { tag: '' };
+  var stations = [], current = 0, playing = false, request = 0, attempt = 0, retune = 0, last = { tag: '' };
   audio.preload = 'none';
 
   function say(text, retry) {
@@ -529,6 +536,7 @@
     attempt++;
     playing = false;
     clearTimeout(retune);
+    retune = 0;
     audio.pause();
     audio.removeAttribute('src');
     audio.load();
@@ -538,6 +546,7 @@
 
   function start() {
     var s = stations[current], mine = ++attempt;
+    retune = 0;
     playing = true;
     tuner.classList.add('playing');
     play.setAttribute('aria-label', 'Stop');
@@ -555,11 +564,15 @@
     });
   }
 
-  audio.addEventListener('error', function () {
-    if (!playing || !audio.getAttribute('src')) return;
+  // A server can also end a stream cleanly, which fires 'ended', not 'error'.
+  // While a retune is pending the event is about the station being left behind.
+  function dropped() {
+    if (!playing || retune || !audio.getAttribute('src')) return;
     stop();
     meta.textContent = 'This station stopped. Tune to another one.';
-  });
+  }
+  audio.addEventListener('error', dropped);
+  audio.addEventListener('ended', dropped);
 
   function load(what) {
     var mine = ++request;
@@ -623,7 +636,11 @@
     tune(+dial.value);
     clearTimeout(retune);
     // Like a real set: keep playing as you tune, once the needle settles.
-    if (was) retune = setTimeout(start, 400);
+    // The old station plays on until then, but its outcome no longer matters.
+    if (was) {
+      attempt++;
+      retune = setTimeout(start, 400);
+    }
   });
   play.addEventListener('click', function () {
     if (playing) { stop(); meta.textContent = describe(stations[current]); } else start();

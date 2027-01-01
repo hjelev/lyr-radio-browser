@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.4.0] - 2027-01-01
+
+- Fixed **Recently Played** always being empty since v0.3.6. Stations saved by those versions are repaired the first time the list is opened.
+- Fixed station lists failing to load when a station's icon address contains non-Latin characters ([#17](https://github.com/hjelev/lyr-radio-browser/issues/17)).
+- Tapping a station on touch-to-play clients now plays just that station instead of queueing the whole list.
+- Opening a large station list no longer writes one cache entry per station, which could stall the server on slow storage.
+- Country and tag lists are no longer cut short when the station count is out of date, for example after changing **Hide broken stations**.
+- The local stations menu now shows the full country name instead of its two-letter code.
+- If a Radio Browser server fails, the plugin now switches to another one instead of failing until Lyrion is restarted.
+- Country detection no longer sends Lyrion's identification headers, which can include a server ID, to the third-party fallback services.
+- Documentation site: the station dial now recovers when a station fails while you tune to another, and notices when a stream ends.
+- The release workflow publishes the plugin zip before updating `repo.xml`.
 - Redesigned the [documentation site](https://masoko.net/lyr-radio-browser/) with a live station dial, a plugin screenshot and a settings reference.
 - Brought the README and this changelog up to date with the released versions.
 
