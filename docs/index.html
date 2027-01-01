@@ -219,7 +219,7 @@
           Music Server: more than 90,000 stations from over 200 countries.</p>
         <div class="get">
           <a class="button" href="#install">Install the plugin</a>
-          <small>Version <span class="version">0.4.0</span>, for Lyrion 8.0 or newer</small>
+          <small>Version <span class="version">0.4.1</span>, for Lyrion 8.0 or newer</small>
         </div>
       </div>
     </div>
@@ -320,6 +320,7 @@
         the Lyrion web interface.</p>
       <dl>
         <div><dt>Country override</dt><dd>A two-letter code such as US, DE or BG, used for Local Stations.<span class="default">Default: empty, detect automatically</span></dd></div>
+        <div><dt>Stream quality</dt><dd>Best, Medium or Low. Picks which stream to list when a station has several bitrates. Medium is the one closest to 128 kbps.<span class="default">Default: Best</span></dd></div>
         <div><dt>Maximum stations per list</dt><dd>The limit for Search, Tags and By Country. Higher values use more memory.<span class="default">Default: 5000</span></dd></div>
         <div><dt>Maximum stations in Top charts</dt><dd>The length of Most Voted and Most Played. Large values can load slowly or fail.<span class="default">Default: 100</span></dd></div>
         <div><dt>Maximum tags in list</dt><dd>How many tags you can browse without searching.<span class="default">Default: 1000</span></dd></div>
@@ -386,7 +387,7 @@
         <li><strong>Spreads the load.</strong> It picks a random mirror at startup through an asynchronous
           DNS lookup, and uses <code>all.api.radio-browser.info</code> if that fails.</li>
         <li><strong>Identifies itself.</strong> Directory requests send
-          <code>lyr-radio-browser/<span class="version">0.4.0</span></code> and the project address as the User-Agent.</li>
+          <code>lyr-radio-browser/<span class="version">0.4.1</span></code> and the project address as the User-Agent.</li>
         <li><strong>Counts plays.</strong> Stations stream directly from their own address. When one starts,
           a background call to <code>/json/url/&lt;uuid&gt;</code> keeps its popularity accurate.</li>
         <li><strong>Caches lists.</strong> Tags and countries are kept for 24 hours, and station lists for an hour by default.</li>
@@ -399,6 +400,10 @@
   <section id="changelog">
     <h2>Changelog</h2>
     <div class="log">
+      <h3>0.4.1 <time datetime="2027-01-01">1 January 2027</time></h3>
+      <ul>
+        <li>Added the Stream quality setting: Best, Medium or Low for stations with several bitrates.</li>
+      </ul>
       <h3>0.4.0 <time datetime="2027-01-01">1 January 2027</time></h3>
       <ul>
         <li>Recently Played works again, and restores stations saved by earlier versions.</li>
@@ -451,7 +456,7 @@
 <footer>
   <div class="inner">
     <p>Station data comes from the volunteer-run <a href="https://www.radio-browser.info/">Radio Browser</a> project. Please consider supporting it.</p>
-    <p>Version <span class="version">0.4.0</span></p>
+    <p>Version <span class="version">0.4.1</span></p>
   </div>
 </footer>
 

@@ -4,15 +4,15 @@
 		<title lang="EN">Radio Browser (hjelev)</title>
 	</details>
 	<plugins>
-		<plugin name="RadioBrowser" version="0.4.0" minTarget="8.0" maxTarget="9.*">
+		<plugin name="RadioBrowser" version="0.4.1" minTarget="8.0" maxTarget="9.*">
 			<title lang="EN">Radio Browser</title>
 			<desc lang="EN">Browse and play internet radio stations from the community-driven Radio Browser directory (api.radio-browser.info). Search, top stations, by tag/genre and by country.</desc>
 			<creator>hjelev</creator>
 			<email>jeleff@gmail.com</email>
 			<category>radio</category>
 			<link>https://masoko.net/lyr-radio-browser/</link>
-			<url>https://github.com/hjelev/lyr-radio-browser/releases/download/v0.4.0/RadioBrowser-0.4.0.zip</url>
-			<sha>2f433c77c858caac0dcf2adc4c0b99b6ac2c4111</sha>
+			<url>https://github.com/hjelev/lyr-radio-browser/releases/download/v0.4.1/RadioBrowser-0.4.1.zip</url>
+			<sha>aa568f78f69761e719494bb557867dc609ffd004</sha>
 		</plugin>
 	</plugins>
 </extensions>
