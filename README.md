@@ -5,25 +5,27 @@ Browse and play internet radio stations from the community-driven
 (`api.radio-browser.info`) directly inside
 [Lyrion Music Server](https://lyrion.org/) (formerly Logitech Media Server / LMS).
 
-Gain access to 58k+ stations worldwide, with search and browsing by 11k tags/genres and 240+ countries. Each station line shows bitrate, codec and country, plus favicons as artwork.
+Choose from more than 90,000 stations, with 12,000 tags and over 200 countries to
+browse.
 
-The plugin registers itself under the native **Radio** menu and offers Search,
-Top Stations, By Tag/Genre and By Country browsing — with bitrate, codec and
-country shown on each station line.
+**[Documentation and live demo](https://masoko.net/lyr-radio-browser/)**
+
+![The Most Voted list in Lyrion's Material skin](docs/images/most-voted.webp)
 
 ---
 
 ## Features
 
-- **Search** stations by name.
-- **Top Stations** — Most Voted and Most Played.
-- **By Tag / Genre** — drill into the most popular tags.
-- **By Country** — browse every country with stations.
-- **Recently Played** — the last stations you played, newest first
-  (configurable count, persists across restarts).
-- **Station metadata** — bitrate · codec · country shown inline, plus station
-  favicons as artwork.
-- **Community-friendly** — honours every Radio Browser API guideline (see below).
+- **Local Stations:** the most voted stations in your country, detected
+  automatically or set by hand.
+- **Recently Played:** the last stations you played, newest first. The list
+  survives restarts.
+- **Search** for stations by name.
+- **Top Stations:** Most Voted and Most Played, worldwide and for your country.
+- **Tags:** browse genres and topics, or search all tags.
+- **By Country:** every country that has stations.
+- **Station details:** bitrate, codec and country on each station, with its icon
+  as artwork.
 
 ---
 
@@ -31,8 +33,6 @@ country shown on each station line.
 
 - Lyrion Music Server **8.0** or newer.
 - Network access to `api.radio-browser.info`.
-- `Net::DNS` is used for mirror load-balancing when available; if it is missing
-  the plugin falls back automatically, so it is **not** a hard dependency.
 
 ---
 
@@ -76,19 +76,36 @@ URL needed.
 
 ## Usage
 
-Navigate to **Radio → Radio Browser** on any player or the web UI, then pick a
-browsing mode:
+Open **Radio → Radio Browser** on any player or in the web UI:
 
-| Menu              | What it does                                              |
-|-------------------|----------------------------------------------------------|
-| Search Stations   | Type a name; results ordered by votes.                   |
-| Top Stations      | Most Voted / Most Played, top 100.                        |
-| By Tag / Genre    | Top 200 tags, each drilling into matching stations.       |
-| By Country        | All countries; drill into stations by country code.       |
-| Recently Played   | The last stations you played, newest first; includes a Clear action. |
+| Menu             | What it does                                                          |
+|------------------|-----------------------------------------------------------------------|
+| Local Stations   | Most voted stations in your country.                                  |
+| Recently Played  | The last stations you played, newest first; includes a Clear action.  |
+| Search Stations  | Type a name; results are alphabetical.                                |
+| Top Stations     | Most Voted and Most Played, worldwide and for your country.           |
+| Tags             | Most popular tags first, with Search Tags to look through all of them.|
+| By Country       | All countries with their station counts.                              |
 
-Select a station to play it. Each play pings the Radio Browser click-counter
-in the background so the station's popularity stats stay accurate.
+Select a station to play it. Each play is counted in the Radio Browser directory
+in the background, so its popularity stats stay accurate.
+
+---
+
+## Settings
+
+Open the Radio Browser settings page in the web UI.
+
+| Setting                        | Default | Notes                                                    |
+|--------------------------------|---------|----------------------------------------------------------|
+| Country override               | empty   | Two-letter code (US, DE, BG). Empty detects it.          |
+| Maximum stations per list      | 5000    | Applies to Search, Tags and By Country.                  |
+| Maximum stations in Top charts | 100     | Large values can load slowly or fail.                    |
+| Maximum tags in list           | 1000    | Tags shown without searching.                            |
+| Recently played count          | 100     | 1 to 1000.                                               |
+| Cache lifetime (minutes)       | 60      | How long station lists are kept before refetching.       |
+| Hide broken stations           | on      | Hides stations that failed the directory's latest check. |
+| Menu location                  | Radio   | Radio or Apps. Needs a server restart.                   |
 
 ---
 
@@ -97,12 +114,12 @@ in the background so the station's popularity stats stay accurate.
 The plugin follows the [API usage guidelines](https://api.radio-browser.info/)
 strictly:
 
-1. **No hardcoded mirror.** At startup it performs a DNS round-robin lookup on
-   `all.api.radio-browser.info`, picks a server at random and reverse-resolves
-   it to a valid hostname for TLS. If `Net::DNS` is unavailable it falls back to
+1. **No hardcoded mirror.** At startup it looks up
+   `all.api.radio-browser.info` without blocking the server, picks a mirror at
+   random and reverse-resolves it to its hostname. If that fails it uses
    `https://all.api.radio-browser.info`.
-2. **Descriptive User-Agent.** Every request sends
-   `User-Agent: LyrionRadioBrowserPlugin/1.0`.
+2. **Descriptive User-Agent.** Directory requests send
+   `lyr-radio-browser/<version> (https://github.com/hjelev/lyr-radio-browser)`.
 3. **UUIDs only.** Stations are identified solely by `stationuuid`.
 4. **Click tracking.** Each station's playable URL is the station's own
    stream address, used unmodified, not Radio Browser's `/m3u/url/<uuid>`
@@ -112,7 +129,8 @@ strictly:
    cache entry recorded when the station was listed, and the click is
    registered with a background `/json/url/<uuid>` call once playback starts.
 
-Tag and country lists are cached for 24 hours to reduce load on the directory.
+Tag and country lists are cached for 24 hours, and station lists for an hour by
+default, to reduce load on the directory.
 
 ---
 
@@ -122,12 +140,15 @@ Tag and country lists are cached for 24 hours to reduce load on the directory.
 RadioBrowser/
 ├── install.xml   # Plugin metadata read by LMS at startup (menu=radios, icon)
 ├── Plugin.pm     # Core module (extends Slim::Plugin::OPMLBased)
+├── Settings.pm   # Settings page
 ├── strings.txt   # Localized UI label tokens
-└── HTML/EN/plugins/RadioBrowser/html/images/icon.png   # Radio-menu icon
+└── HTML/EN/plugins/RadioBrowser/
+    ├── settings/basic.html   # Settings template
+    └── html/images/          # Menu icons
 ```
 
-The plugin appears under the **Radio** menu because `Plugin.pm` calls
-`initPlugin(menu => 'radios', ...)` and `install.xml` declares an `<icon>`.
+The plugin appears under **Radio** by default, or under **Apps** if the
+`menuLocation` setting says so. `initPlugin` reads it once at startup.
 
 `Plugin.pm` is built on `Slim::Plugin::OPMLBased`, so LMS renders the menu
 hierarchy natively. All HTTP is non-blocking via
@@ -140,15 +161,17 @@ Key subroutines:
 | Sub                  | Role                                                       |
 |----------------------|------------------------------------------------------------|
 | `initPlugin`         | Resolves the mirror and registers under the Radio menu.    |
-| `_resolveBaseUrl`    | DNS round-robin with graceful fallback.                    |
+| `_resolveBaseUrlAsync` | Non-blocking DNS round-robin with fallback.              |
 | `_apiGet`            | Central async GET + safe JSON decode.                      |
 | `handleFeed`         | Builds the top-level menu.                                 |
 | `searchStations`     | Name search.                                               |
 | `topStations`        | Top voted / clicked.                                       |
-| `listTags` / `stationsByTag`        | Tag list and drill-down.                    |
+| `listTags` / `searchTags` / `stationsByTag` | Tag list, tag search and drill-down. |
 | `listCountries` / `stationsByCountry` | Country list and drill-down.              |
 | `recentStations` / `recordRecent` | Recently Played list (rendered / updated on each play). |
-| `_onPlaylistCmd`     | Observes playlist commands to capture plays for Recently Played and ping the click-count endpoint. |
+| `_onPlaylistCmd`     | Captures plays for Recently Played and pings the click counter. |
+| `_stationsRequestPaged` | Fetches long station lists in pages, up to 4 at a time. |
+| `_maybeDetectCountry` | Finds the server's country for Local Stations.            |
 | `_stationsToOpml`    | Converts API stations into playable OPML audio items (direct, unmodified stream URL; caches a uuid lookup entry for it). |
 
 ---
@@ -157,11 +180,15 @@ Key subroutines:
 
 - **Plugin doesn't appear under Radio:** confirm the folder is named exactly
   `RadioBrowser` and that LMS was restarted. Check **Settings → Plugins**.
+  If **Menu location** is set to Apps, look there.
 - **Menus show "Unable to load":** verify the server can reach
   `api.radio-browser.info`; enable the `plugin.radiobrowser` log category under
   **Settings → Advanced → Logging** for details.
 - **A station won't play:** the directory entry may be stale or geo-blocked; try
-  another station. Broken entries (`lastcheckok == 0`) are already filtered out.
+  another station. Stations that failed the directory's latest check are hidden
+  by default.
+- **Local Stations is missing or shows the wrong country:** set your two-letter
+  code in **Country override**.
 
 ---
 
@@ -173,21 +200,23 @@ reads. Releases are **fully automated** by GitHub Actions
 
 To publish a new version:
 
-1. Update `CHANGELOG.md`.
+1. Move the `Unreleased` entries in `CHANGELOG.md` under the new version.
 2. Tag and push:
 
    ```bash
-   git tag v1.0.1
-   git push origin v1.0.1
+   git tag v0.3.11
+   git push origin v0.3.11
    ```
 
 The workflow then:
 
-- syncs the version into `RadioBrowser/install.xml`,
+- syncs the version into `RadioBrowser/install.xml` and the User-Agent,
+- regenerates `docs/index.html` from `docs/index.html.example` (edit the
+  `.example` file, never `index.html`),
 - builds `RadioBrowser-<version>.zip` via [`build.sh`](build.sh),
 - creates a GitHub Release tagged `v<version>` with the zip attached,
-- rewrites `repo.xml` with the release URL and the zip's **SHA1** and commits
-  it back to `master`.
+- regenerates `repo.xml` from `repo.xml.example` with the release URL and
+  the zip's **SHA1**, and commits it back to `master`.
 
 The official Lyrion plugin library tracks `repo.xml` on `master`, so LMS picks up
 the new version automatically once the workflow finishes. You can also trigger it
